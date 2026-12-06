@@ -37,7 +37,7 @@ interface AuthContextType {
     email: string,
     password: string,
   ) => Promise<{ success: boolean; message: string; requires2FA?: boolean }>
-  signup: (data: SignupData) => Promise<{ success: boolean; message: string }>
+  signup: (data: SignupData) => Promise<SignupResult>
   logout: () => Promise<void>
   updateProfile: (data: Partial<User>) => Promise<{ success: boolean; message: string }>
   resetPassword: (email: string) => Promise<{ success: boolean; message: string }>
@@ -48,13 +48,23 @@ interface AuthContextType {
   canAccessPlatform: (platformNameOrId: string, accessLevel: ForexAccessLevel) => boolean
 }
 
+/** Fields sent to POST /api/auth/signup after SMS verification (guide section 8.5). */
 export interface SignupData {
   firstName: string
   lastName: string
   email: string
+  phoneCountry: string
+  phoneNumber: string
   password: string
-  company?: string
-  phoneNumber?: string
+  confirmPassword: string
+  acceptedTerms: boolean
+  phoneVerificationId: string
+}
+
+export interface SignupResult {
+  success: boolean
+  message: string
+  code?: string
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -262,7 +272,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const signup = async (data: SignupData) => {
+  const signup = async (data: SignupData): Promise<SignupResult> => {
     try {
       console.log("🔄 [AUTH-CONTEXT] Starting signup for:", data.email)
 
@@ -281,7 +291,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (!result.success) {
         console.error("❌ [AUTH-CONTEXT] Signup error:", result.message)
-        return { success: false, message: result.message }
+        return { success: false, message: result.message, code: result.code }
       }
 
       console.log("✅ [AUTH-CONTEXT] Signup successful")

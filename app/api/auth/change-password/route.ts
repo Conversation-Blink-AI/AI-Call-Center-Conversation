@@ -3,18 +3,32 @@ import { cookies } from "next/headers"
 import * as jwt from "jsonwebtoken"
 import { Client } from "pg"
 import { getSSLConfig } from "@/lib/db-client"
+import { validatePasswordPolicy } from "@/lib/hustle-auth-shared"
 
 const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key"
 
 export async function POST(request: NextRequest) {
   try {
-    const { password } = await request.json()
+    const body = await request.json().catch(() => ({}))
+    const currentPassword = String(body?.currentPassword ?? "")
+    const password = String(body?.password ?? "")
+    const confirmPassword = String(body?.confirmPassword ?? "")
 
-    if (!password) {
+    if (!currentPassword) {
       return NextResponse.json({
         success: false,
-        message: "Password is required"
+        code: "CURRENT_PASSWORD_REQUIRED",
+        message: "Enter your current password to continue."
       }, { status: 400 })
+    }
+
+    const policyError = validatePasswordPolicy(password)
+    if (policyError) {
+      return NextResponse.json({ success: false, message: policyError }, { status: 400 })
+    }
+
+    if (password !== confirmPassword) {
+      return NextResponse.json({ success: false, message: "Passwords do not match" }, { status: 400 })
     }
 
     console.log("[AUTH/CHANGE-PASSWORD] Attempting to change password")
@@ -111,7 +125,9 @@ export async function POST(request: NextRequest) {
     const apiEndpoint = `${cleanApiUrl}/api/accounts/change-password`
 
     const requestData = {
-      password
+      currentPassword,
+      password,
+      confirmPassword,
     }
 
     console.log("[AUTH/CHANGE-PASSWORD] Calling external API:", apiEndpoint)
@@ -132,27 +148,30 @@ export async function POST(request: NextRequest) {
     console.log("[AUTH/CHANGE-PASSWORD] External API response:", responseText.substring(0, 500) + (responseText.length > 500 ? '...' : ''))
 
     // Check if the request was successful
-    if (!externalResponse.ok) {
-      // Try to parse error response
-      let errorMessage = "Failed to change password"
-      try {
-        const errorResult = JSON.parse(responseText)
-        errorMessage = errorResult.message || errorMessage
-      } catch (parseError) {
-        // If response is not JSON, use default message
-      }
-
-      return NextResponse.json({
-        success: false,
-        message: errorMessage
-      }, { status: externalResponse.status })
+    let externalBody: any = null
+    try {
+      externalBody = JSON.parse(responseText)
+    } catch {
+      // Non-JSON response; handled below
     }
 
-    // Success - password changed
+    if (!externalResponse.ok || (externalBody && externalBody.status && externalBody.status !== "success")) {
+      // Surface Hustle's machine-readable code (CURRENT_PASSWORD_INVALID, PASSWORD_UNCHANGED, ...)
+      return NextResponse.json({
+        success: false,
+        code: externalBody?.code,
+        retryAfterSeconds: externalBody?.retryAfterSeconds,
+        message: externalBody?.message || "Failed to change password"
+      }, { status: externalResponse.status >= 400 ? externalResponse.status : 400 })
+    }
+
+    // Success - Hustle revoked the previous JWT, so the local session must end (guide 12.3)
     console.log("[AUTH/CHANGE-PASSWORD] Password changed successfully")
+    cookieStore.delete("auth-token")
     return NextResponse.json({
       success: true,
-      message: "Password changed successfully"
+      requiresReauth: true,
+      message: "Password changed. Please sign in again with your new password."
     })
 
   } catch (error: any) {

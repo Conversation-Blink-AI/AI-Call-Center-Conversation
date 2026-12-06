@@ -1,6 +1,7 @@
 
 import { NextResponse } from "next/server"
 import { normalizeEmail } from "@/lib/utils"
+import { HUSTLE_PLATFORM } from "@/lib/hustle-auth-shared"
 
 export async function POST(request: Request) {
   try {
@@ -33,7 +34,8 @@ export async function POST(request: Request) {
     const apiEndpoint = `${cleanApiUrl}/api/accounts/forgot-password`
 
     const requestData = {
-      email: normalizedEmail
+      email: normalizedEmail,
+      platform: HUSTLE_PLATFORM, // Drives product-specific email branding and redirect (guide 12.1)
     }
 
     console.log("[AUTH/FORGOT-PASSWORD] Calling external API:", apiEndpoint)
