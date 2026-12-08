@@ -1,5 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Expose the reCAPTCHA site key to the browser (supports either SITE_KEY or NEXT_PUBLIC_RECAPTCHA_SITE_KEY).
+  // Never expose SECRET_KEY here — Hustle's accounts service verifies tokens server-side.
+  env: {
+    NEXT_PUBLIC_RECAPTCHA_SITE_KEY:
+      process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY || process.env.SITE_KEY || "",
+  },
   // Keep heavy / native-ish packages out of the server bundle so they load
   // from node_modules at runtime (avoids ESM/CJS bundling issues in serverless).
   serverExternalPackages: ["jsdom", "cheerio", "@mozilla/readability", "pdf-parse", "mammoth"],
