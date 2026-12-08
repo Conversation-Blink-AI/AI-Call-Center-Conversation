@@ -9,6 +9,7 @@ import { toE164Format } from "@/utils/phone-utils"
 import { extractForexAuthFields } from "@/lib/forex-permissions"
 import { syncForexOrgMemberships } from "@/lib/forex-org-sync"
 import { decodeJwtPayload, mergeDefined } from "@/lib/forex-token"
+import { HUSTLE_PLATFORM } from "@/lib/hustle-auth-shared"
 
 const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key"
 
@@ -44,7 +45,8 @@ export async function POST(request: Request) {
 
     const externalLoginData = {
       email: normalizedEmail,
-      password
+      password,
+      platform: HUSTLE_PLATFORM,
     }
 
     console.log("[AUTH/LOGIN] Calling external API:", apiEndpoint)
@@ -89,6 +91,17 @@ export async function POST(request: Request) {
         pending2FAToken: externalResult.data?.pending2FAToken,
         email: externalResult.data?.email || normalizedEmail
       }, { status: 200 })
+    }
+
+    // Email verification is mandatory before login (guide section 2)
+    if (externalResult.code === "ACCOUNT_NOT_VERIFIED") {
+      console.log("[AUTH/LOGIN] Account not verified:", normalizedEmail)
+      return NextResponse.json({
+        success: false,
+        message: externalResult.message || "Please verify your email address before logging in.",
+        requiresVerification: true,
+        email: normalizedEmail
+      }, { status: 403 })
     }
 
     // Check if external authentication failed

@@ -11,6 +11,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { AlertCircle, CheckCircle2, Moon, Sun, Monitor, Eye, EyeOff } from "lucide-react"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { validatePasswordPolicy } from "@/lib/hustle-auth-shared"
 
 export default function ProfilePage() {
   const { user, updateProfile } = useAuth()
@@ -21,7 +22,9 @@ export default function ProfilePage() {
   const [error, setError] = useState("")
   const [successMessage, setSuccessMessage] = useState("")
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState("")
   const [newPassword, setNewPassword] = useState("")
+  const [confirmNewPassword, setConfirmNewPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [isChangingPassword, setIsChangingPassword] = useState(false)
   const [passwordError, setPasswordError] = useState("")
@@ -126,8 +129,21 @@ export default function ProfilePage() {
     setPasswordSuccess("")
     setIsChangingPassword(true)
 
-    if (!newPassword || newPassword.length < 8) {
-      setPasswordError("Password must be at least 8 characters long")
+    if (!currentPassword) {
+      setPasswordError("Enter your current password")
+      setIsChangingPassword(false)
+      return
+    }
+
+    const policyError = validatePasswordPolicy(newPassword)
+    if (policyError) {
+      setPasswordError(policyError)
+      setIsChangingPassword(false)
+      return
+    }
+
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError("New passwords do not match")
       setIsChangingPassword(false)
       return
     }
@@ -138,18 +154,30 @@ export default function ProfilePage() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ password: newPassword }),
+        body: JSON.stringify({
+          currentPassword,
+          password: newPassword,
+          confirmPassword: confirmNewPassword,
+        }),
       })
 
       const result = await response.json()
 
       if (result.success) {
         setPasswordSuccess(result.message || "Password changed successfully")
+        setCurrentPassword("")
         setNewPassword("")
-        setTimeout(() => {
-          setIsChangePasswordOpen(false)
-          setPasswordSuccess("")
-        }, 2000)
+        setConfirmNewPassword("")
+        // Hustle revokes the previous session after a password change. Sign the user in again.
+        if (result.requiresReauth) {
+          localStorage.removeItem("auth-token")
+          setTimeout(() => window.location.replace("/login"), 1500)
+        } else {
+          setTimeout(() => {
+            setIsChangePasswordOpen(false)
+            setPasswordSuccess("")
+          }, 2000)
+        }
       } else {
         setPasswordError(result.message || "Failed to change password")
       }
@@ -376,7 +404,7 @@ export default function ProfilePage() {
                   <DialogHeader>
                     <DialogTitle>Change Password</DialogTitle>
                     <DialogDescription>
-                      Enter your new password. Make sure it's at least 8 characters long.
+                      Enter your current password and a new one. You will be signed out and must sign in again.
                     </DialogDescription>
                   </DialogHeader>
                   <form onSubmit={handleChangePassword}>
@@ -394,6 +422,19 @@ export default function ProfilePage() {
                           <AlertDescription>{passwordError}</AlertDescription>
                         </Alert>
                       )}
+
+                      <div className="space-y-2">
+                        <Label htmlFor="currentPassword">Current Password</Label>
+                        <Input
+                          id="currentPassword"
+                          type={showPassword ? "text" : "password"}
+                          value={currentPassword}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                          placeholder="Enter current password"
+                          autoComplete="current-password"
+                          disabled={isChangingPassword}
+                        />
+                      </div>
 
                       <div className="space-y-2">
                         <Label htmlFor="newPassword">New Password</Label>
@@ -420,7 +461,22 @@ export default function ProfilePage() {
                             )}
                           </button>
                         </div>
-                        <p className="text-xs text-muted-foreground">Must be at least 8 characters</p>
+                        <p className="text-xs text-muted-foreground">
+                          8–128 characters with uppercase, lowercase, a number, and a special character
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <Label htmlFor="confirmNewPassword">Confirm New Password</Label>
+                        <Input
+                          id="confirmNewPassword"
+                          type={showPassword ? "text" : "password"}
+                          value={confirmNewPassword}
+                          onChange={(e) => setConfirmNewPassword(e.target.value)}
+                          placeholder="Re-enter new password"
+                          autoComplete="new-password"
+                          disabled={isChangingPassword}
+                        />
                       </div>
                     </div>
                     <DialogFooter>
@@ -429,7 +485,9 @@ export default function ProfilePage() {
                         variant="outline"
                         onClick={() => {
                           setIsChangePasswordOpen(false)
+                          setCurrentPassword("")
                           setNewPassword("")
+                          setConfirmNewPassword("")
                           setPasswordError("")
                           setPasswordSuccess("")
                         }}

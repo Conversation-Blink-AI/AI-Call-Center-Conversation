@@ -1,3 +1,5 @@
+import { getHustleApiBaseUrl } from "@/lib/hustle-server"
+
 export type VerifyForexAccountTokenResult =
   | { ok: true; token: string; email: string | null }
   | { ok: false; status: number; message: string }
@@ -11,34 +13,17 @@ const PENDING_2FA_MESSAGE =
 const SESSION_REJECTED_MESSAGE =
   "Hustle did not accept this session. Open Call Center from Hustle again."
 
-function getForexApiUrl(): string | null {
-  const externalApiUrl = process.env.FOREX_URL || process.env.EXTERNAL_API_URL
-  if (!externalApiUrl) return null
-  return externalApiUrl.endsWith("/") ? externalApiUrl.slice(0, -1) : externalApiUrl
-}
-
 function readString(value: unknown): string | null {
   if (typeof value !== "string") return null
   const trimmed = value.trim()
   return trimmed ? trimmed : null
 }
 
-export function isThreePartJwt(token: string): boolean {
-  const parts = token.split(".")
-  return parts.length === 3 && parts.every((part) => part.length > 0)
-}
-
-function isEmailVerificationCodeMessage(message: string): boolean {
-  return message.toLowerCase().includes("verification link is invalid or has expired")
-}
-
-function rejectionCode(
-  body: Record<string, unknown>,
-): "INVALID_SESSION" | "PENDING_2FA" | "VERIFICATION_INVALID" | null {
+function rejectionCode(body: Record<string, unknown>): "INVALID_SESSION" | "PENDING_2FA" | null {
   const candidates = [body.code, body.error, body.errorCode, body.status]
   for (const candidate of candidates) {
     const value = readString(candidate)?.toUpperCase()
-    if (value === "INVALID_SESSION" || value === "PENDING_2FA" || value === "VERIFICATION_INVALID") {
+    if (value === "INVALID_SESSION" || value === "PENDING_2FA") {
       return value
     }
   }
@@ -46,9 +31,8 @@ function rejectionCode(
 }
 
 /**
- * Interpret POST /api/accounts/verify.
- * A three-part session JWT is not an email verification code. The 5-minute
- * billing window is not applied here.
+ * Interpret POST /api/auth/verify (guide section 10).
+ * Only a 2xx response with status "success" accepts the session.
  */
 export function interpretHustleVerifyResponse(input: {
   httpStatus: number
@@ -56,9 +40,7 @@ export function interpretHustleVerifyResponse(input: {
   submittedToken: string
 }): VerifyForexAccountTokenResult {
   const body =
-    input.body && typeof input.body === "object"
-      ? (input.body as Record<string, unknown>)
-      : {}
+    input.body && typeof input.body === "object" ? (input.body as Record<string, unknown>) : {}
 
   const message = readString(body.message) ?? ""
   const statusText = readString(body.status)?.toLowerCase()
@@ -68,10 +50,7 @@ export function interpretHustleVerifyResponse(input: {
     (body.success === true || statusText === "success")
 
   if (succeeded) {
-    const data =
-      body.data && typeof body.data === "object"
-        ? (body.data as Record<string, unknown>)
-        : {}
+    const data = body.data && typeof body.data === "object" ? (body.data as Record<string, unknown>) : {}
     return {
       ok: true,
       token: readString(data.token) ?? input.submittedToken,
@@ -87,19 +66,7 @@ export function interpretHustleVerifyResponse(input: {
     return { ok: false, status: 401, message: PENDING_2FA_MESSAGE }
   }
 
-  // Accounts used to look `code` up as an email link. A session JWT never matches.
-  // That response is not a session rejection. INVALID_SESSION and PENDING_2FA are.
-  if (
-    isThreePartJwt(input.submittedToken) &&
-    (code === "VERIFICATION_INVALID" || isEmailVerificationCodeMessage(message))
-  ) {
-    return { ok: true, token: input.submittedToken, email: null }
-  }
-
-  if (
-    isThreePartJwt(input.submittedToken) &&
-    (input.httpStatus === 401 || input.httpStatus === 403)
-  ) {
+  if (input.httpStatus === 401 || input.httpStatus === 403) {
     return { ok: false, status: 401, message: SESSION_REJECTED_MESSAGE }
   }
 
@@ -113,7 +80,7 @@ export function interpretHustleVerifyResponse(input: {
 export async function verifyForexAccountToken(
   token: string,
 ): Promise<VerifyForexAccountTokenResult> {
-  const baseUrl = getForexApiUrl()
+  const baseUrl = getHustleApiBaseUrl()
 
   if (!baseUrl) {
     console.error("[FOREX-VERIFY] External API URL not configured")
@@ -124,17 +91,19 @@ export async function verifyForexAccountToken(
     }
   }
 
-  const apiEndpoint = `${baseUrl}/api/accounts/verify`
+  // Session verification lives at /auth/verify. /accounts/verify is for email links only.
+  const apiEndpoint = `${baseUrl}/auth/verify`
 
   try {
-    console.log("[FOREX-VERIFY] Verifying Hustle session with accounts API...")
+    console.log("[FOREX-VERIFY] Verifying Hustle session with auth API...")
 
     const response = await fetch(apiEndpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ code: token, token }),
+      body: JSON.stringify({ code: token }),
+      cache: "no-store",
     })
 
     const responseText = await response.text()
@@ -143,7 +112,7 @@ export async function verifyForexAccountToken(
     try {
       result = JSON.parse(responseText)
     } catch {
-      console.error("[FOREX-VERIFY] Failed to parse Forex API response:", responseText.substring(0, 200))
+      console.error("[FOREX-VERIFY] Failed to parse auth response:", responseText.substring(0, 200))
       return {
         ok: false,
         status: response.ok ? 500 : response.status || 500,
@@ -157,20 +126,6 @@ export async function verifyForexAccountToken(
       submittedToken: token,
     })
 
-    const rawBody =
-      result && typeof result === "object" ? (result as Record<string, unknown>) : {}
-    const rawMessage = readString(rawBody.message) ?? ""
-    const rawCode = readString(rawBody.code)?.toUpperCase()
-    if (
-      interpreted.ok &&
-      isThreePartJwt(token) &&
-      (rawCode === "VERIFICATION_INVALID" || isEmailVerificationCodeMessage(rawMessage))
-    ) {
-      console.log(
-        "[FOREX-VERIFY] Accounts verify treated a session JWT as an email code. Continuing with the session JWT.",
-      )
-    }
-
     if (!interpreted.ok) {
       console.log("[FOREX-VERIFY] Session verification failed:", interpreted.message)
       return interpreted
@@ -179,9 +134,10 @@ export async function verifyForexAccountToken(
     console.log("[FOREX-VERIFY] Hustle session verified successfully")
     return interpreted
   } catch (error: unknown) {
-    console.error("[FOREX-VERIFY] Error calling Forex API:", error)
+    console.error("[FOREX-VERIFY] Error calling auth API:", error)
     const message =
-      error instanceof Error && (error.message.includes("fetch") || (error as NodeJS.ErrnoException).code === "ECONNREFUSED")
+      error instanceof Error &&
+      (error.message.includes("fetch") || (error as NodeJS.ErrnoException).code === "ECONNREFUSED")
         ? "Unable to connect to authentication service. Please try again later."
         : "Token verification failed"
 
